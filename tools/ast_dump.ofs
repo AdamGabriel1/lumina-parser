@@ -1,0 +1,15 @@
+// Imprime a arvore (S-expressao, uma linha por instrucao) do arquivo em LEX_FILE.
+attach {F:../lib/lumina_parse.ofs}
+attach {fs}
+attach {process}
+
+core main() {
+    forge caminho = env.get("LEX_FILE");
+    forge src = fs.read(caminho);
+    forge linhas = lumina_parse.analisa(src);
+    forge i: stone = 0;
+    while (i < ofs_array_len(linhas)) {
+        echo(ofs_array_get(linhas, i));
+        i = i + 1;
+    }
+}

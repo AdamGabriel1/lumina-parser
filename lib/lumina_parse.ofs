@@ -1,0 +1,638 @@
+// lumina_parse: parser em OFS do subconjunto de expressoes e atribuicoes do Lumina.
+// Port de Lumina/lumina/parser/expressions.py e do trecho de atribuicoes de statements.py.
+//
+// Entrada: texto-fonte. Saida: Array<obsidian> com uma linha por instrucao, no formato
+// S-expressao canonico descrito em GRAMATICA.md (ex.: "(Bin + (Var a 1 1) (Num 2))").
+// Erro de lexing ou de parse vira "ERRO<TAB>mensagem<TAB>linha<TAB>coluna" e a analise para.
+//
+// Arvore: arena. Cada no e um id (stone) em arrays paralelos (nk = tipo, nv = texto, nl/nc = posicao,
+// nf = flag/contagem). Os filhos de um no ficam em `kids`, na faixa ks[id] .. ks[id]+kn[id]-1.
+//
+// Erros usam `quake` (lancado de qualquer vein) e sao pegos por `tremor` em `analisa`.
+
+attach {F:lumina_lex.ofs}
+
+// Estado do parser. Campos de array sao compartilhados por referencia (monolith passado a vein).
+monolith LuParser {
+    tt: Array<obsidian>
+    tv: Array<obsidian>
+    tl: Array<stone>
+    tc: Array<stone>
+    pos: stone
+    nk: Array<obsidian>
+    nv: Array<obsidian>
+    nl: Array<stone>
+    nc: Array<stone>
+    nf: Array<stone>
+    ks: Array<stone>
+    kn: Array<stone>
+    kids: Array<stone>
+    eh_l: stone
+    eh_c: stone
+    eh_msg: obsidian
+}
+
+namespace lumina_parse {
+    vein arr_s() -> Array<obsidian> { forge a: Array<obsidian> = []; return a; }
+    vein arr_n() -> Array<stone> { forge a: Array<stone> = []; return a; }
+
+    // k-esimo campo (base 0) de uma linha TIPO<TAB>valor<TAB>linha<TAB>coluna.
+    vein campo(s: obsidian, k: stone) -> obsidian {
+        forge i: stone = 0;
+        forge atual: stone = 0;
+        forge ini: stone = 0;
+        while (i < ofs_str_len(s)) {
+            if (ofs_str_char_at(s, i) == 9) {
+                if (atual == k) { return ofs_str_substr(s, ini, i - ini); }
+                atual = atual + 1;
+                ini = i + 1;
+            }
+            i = i + 1;
+        }
+        if (atual == k) { return ofs_str_substr(s, ini, ofs_str_len(s) - ini); }
+        return "";
+    }
+
+    vein numero(s: obsidian) -> stone {
+        forge n: stone = 0;
+        forge i: stone = 0;
+        while (i < ofs_str_len(s)) {
+            n = n * 10 + (ofs_str_char_at(s, i) - 48);
+            i = i + 1;
+        }
+        return n;
+    }
+
+    // Remonta os tokens (sem COMMENT) a partir das linhas do lexer.
+    vein monta(linhas: Array<obsidian>) -> LuParser {
+        forge p: LuParser;
+        p.tt = arr_s();
+        p.tv = arr_s();
+        p.tl = arr_n();
+        p.tc = arr_n();
+        p.pos = 0;
+        p.nk = arr_s();
+        p.nv = arr_s();
+        p.nl = arr_n();
+        p.nc = arr_n();
+        p.nf = arr_n();
+        p.ks = arr_n();
+        p.kn = arr_n();
+        p.kids = arr_n();
+        p.eh_l = 0;
+        p.eh_c = 0;
+        p.eh_msg = "";
+        forge i: stone = 0;
+        while (i < ofs_array_len(linhas)) {
+            forge L: obsidian = ofs_array_get(linhas, i);
+            if (campo(L, 0) != "COMMENT") {
+                ofs_array_push(p.tt, campo(L, 0));
+                ofs_array_push(p.tv, campo(L, 1));
+                ofs_array_push(p.tl, numero(campo(L, 2)));
+                ofs_array_push(p.tc, numero(campo(L, 3)));
+            }
+            i = i + 1;
+        }
+        return p;
+    }
+
+    // ---------- acesso aos tokens ----------
+    vein tipo_em(p: LuParser, k: stone) -> obsidian {
+        forge j: stone = p.pos + k;
+        if (j < ofs_array_len(p.tt)) { return p.tt[j]; }
+        return "";
+    }
+
+    vein tipo(p: LuParser) -> obsidian { return tipo_em(p, 0); }
+
+    vein valor_atual(p: LuParser) -> obsidian {
+        if (p.pos < ofs_array_len(p.tv)) { return p.tv[p.pos]; }
+        return "";
+    }
+
+    vein avanca(p: LuParser) -> void {
+        if (tipo(p) != "EOF") { p.pos = p.pos + 1; }
+    }
+
+    // Erro na posicao do token atual (como o consume() do Python).
+    vein falha(p: LuParser, msg: obsidian) -> void {
+        falha_em(p, p.tl[p.pos], p.tc[p.pos], msg);
+    }
+
+    vein falha_em(p: LuParser, l: stone, c: stone, msg: obsidian) -> void {
+        p.eh_l = l;
+        p.eh_c = c;
+        p.eh_msg = msg;
+        quake msg;
+    }
+
+    vein espera(p: LuParser, t: obsidian) -> obsidian {
+        if (tipo(p) != t) {
+            falha(p, "Esperado " + t + ", mas encontrei " + tipo(p));
+        }
+        forge v: obsidian = valor_atual(p);
+        avanca(p);
+        return v;
+    }
+
+    // ---------- arena de nos ----------
+    vein mk(p: LuParser, k: obsidian, v: obsidian, l: stone, c: stone, f: stone, filhos: Array<stone>) -> stone {
+        forge id: stone = ofs_array_len(p.nk);
+        ofs_array_push(p.nk, k);
+        ofs_array_push(p.nv, v);
+        ofs_array_push(p.nl, l);
+        ofs_array_push(p.nc, c);
+        ofs_array_push(p.nf, f);
+        ofs_array_push(p.ks, ofs_array_len(p.kids));
+        ofs_array_push(p.kn, ofs_array_len(filhos));
+        forge j: stone = 0;
+        while (j < ofs_array_len(filhos)) {
+            ofs_array_push(p.kids, filhos[j]);
+            j = j + 1;
+        }
+        return id;
+    }
+
+    vein um(a: stone) -> Array<stone> {
+        forge l: Array<stone> = [];
+        ofs_array_push(l, a);
+        return l;
+    }
+
+    vein dois(a: stone, b: stone) -> Array<stone> {
+        forge l: Array<stone> = [];
+        ofs_array_push(l, a);
+        ofs_array_push(l, b);
+        return l;
+    }
+
+    // Une duas listas (a seguida de b).
+    vein junta(a: Array<stone>, b: Array<stone>) -> Array<stone> {
+        forge l: Array<stone> = [];
+        forge i: stone = 0;
+        while (i < ofs_array_len(a)) { ofs_array_push(l, a[i]); i = i + 1; }
+        i = 0;
+        while (i < ofs_array_len(b)) { ofs_array_push(l, b[i]); i = i + 1; }
+        return l;
+    }
+
+    // ---------- expressoes (mesma precedencia do Python, de baixo para cima) ----------
+    vein e_cmp(t: obsidian) -> bool {
+        return t == "EQ" || t == "NEQ" || t == "LT" || t == "GT" || t == "LTE" || t == "GTE" || t == "IN";
+    }
+
+    vein e_cmp_simples(t: obsidian) -> bool {
+        return t == "EQ" || t == "NEQ" || t == "LT" || t == "GT" || t == "LTE" || t == "GTE";
+    }
+
+    // Argumentos de chamada: posicionais e nomeados (name: expr). Preenche as duas listas.
+    vein argumentos(p: LuParser, pos: Array<stone>, kw: Array<stone>) -> void {
+        if (tipo(p) == "RPAREN") { return; }
+        while (true) {
+            if (tipo(p) == "IDENT" && tipo_em(p, 1) == "COLON") {
+                forge nome: obsidian = valor_atual(p);
+                avanca(p);
+                avanca(p);
+                forge v: stone = expressao(p);
+                ofs_array_push(kw, mk(p, "Kw", nome, 0, 0, 0, um(v)));
+            } else {
+                if (ofs_array_len(kw) > 0) { falha(p, "Argumento posicional após nomeado"); }
+                ofs_array_push(pos, expressao(p));
+            }
+            if (tipo(p) != "COMMA") { break; }
+            avanca(p);
+        }
+    }
+
+    vein expressao(p: LuParser) -> stone {
+        forge n: stone = logico(p);
+        while (tipo(p) == "PIPE" && tipo_em(p, 1) == "GT") {
+            avanca(p);
+            avanca(p);
+            forge nome: obsidian = espera(p, "IDENT");
+            forge callee: stone = mk(p, "Var", nome, 0, 0, 0, arr_n());
+            n = mk(p, "Call", "False", 0, 0, 1, dois(callee, n));
+        }
+        return n;
+    }
+
+    vein logico(p: LuParser) -> stone {
+        forge n: stone = bor(p);
+        while (tipo(p) == "AND" || tipo(p) == "OR") {
+            forge op: obsidian = valor_atual(p);
+            avanca(p);
+            forge r: stone = bor(p);
+            n = mk(p, "Bin", op, 0, 0, 0, dois(n, r));
+        }
+        return n;
+    }
+
+    vein bor(p: LuParser) -> stone {
+        forge n: stone = bxor(p);
+        while (tipo(p) == "PIPE") {
+            if (tipo_em(p, 1) == "GT") { break; }
+            forge op: obsidian = valor_atual(p);
+            avanca(p);
+            forge r: stone = bxor(p);
+            n = mk(p, "Bin", op, 0, 0, 0, dois(n, r));
+        }
+        return n;
+    }
+
+    vein bxor(p: LuParser) -> stone {
+        forge n: stone = band(p);
+        while (tipo(p) == "CARET") {
+            forge op: obsidian = valor_atual(p);
+            avanca(p);
+            forge r: stone = band(p);
+            n = mk(p, "Bin", op, 0, 0, 0, dois(n, r));
+        }
+        return n;
+    }
+
+    vein band(p: LuParser) -> stone {
+        forge n: stone = cmp(p);
+        while (tipo(p) == "AMP") {
+            if (tipo_em(p, 1) == "AMP") { break; }
+            forge op: obsidian = valor_atual(p);
+            avanca(p);
+            forge r: stone = cmp(p);
+            n = mk(p, "Bin", op, 0, 0, 0, dois(n, r));
+        }
+        return n;
+    }
+
+    // Comparacao: uma operacao vira Bin; duas ou mais viram Chain (como ChainedComparisonExpr).
+    vein cmp(p: LuParser) -> stone {
+        forge n0: stone = shift(p);
+        if (!e_cmp(tipo(p))) { return n0; }
+        forge operandos: Array<stone> = [];
+        ofs_array_push(operandos, n0);
+        forge ops: obsidian = "";
+        forge nops: stone = 0;
+        while (e_cmp(tipo(p))) {
+            if (nops > 0) { ops = ops + " "; }
+            ops = ops + valor_atual(p);
+            nops = nops + 1;
+            avanca(p);
+            ofs_array_push(operandos, shift(p));
+        }
+        if (ofs_array_len(operandos) == 2) {
+            return mk(p, "Bin", ops, 0, 0, 0, dois(operandos[0], operandos[1]));
+        }
+        return mk(p, "Chain", ops, 0, 0, 0, operandos);
+    }
+
+    vein shift(p: LuParser) -> stone {
+        forge n: stone = rng(p);
+        while (tipo(p) == "SHL" || tipo(p) == "SHR") {
+            forge op: obsidian = valor_atual(p);
+            avanca(p);
+            forge r: stone = rng(p);
+            n = mk(p, "Bin", op, 0, 0, 0, dois(n, r));
+        }
+        return n;
+    }
+
+    vein rng(p: LuParser) -> stone {
+        forge n: stone = soma(p);
+        while (tipo(p) == "DOT_DOT") {
+            avanca(p);
+            forge r: stone = soma(p);
+            n = mk(p, "Bin", "..", 0, 0, 0, dois(n, r));
+        }
+        return n;
+    }
+
+    vein soma(p: LuParser) -> stone {
+        forge n: stone = termo(p);
+        while (tipo(p) == "PLUS" || tipo(p) == "MINUS") {
+            forge op: obsidian = valor_atual(p);
+            avanca(p);
+            forge r: stone = termo(p);
+            n = mk(p, "Bin", op, 0, 0, 0, dois(n, r));
+        }
+        return n;
+    }
+
+    vein termo(p: LuParser) -> stone {
+        forge n: stone = fator(p);
+        while (tipo(p) == "STAR" || tipo(p) == "SLASH" || tipo(p) == "PERCENT") {
+            forge op: obsidian = valor_atual(p);
+            avanca(p);
+            forge r: stone = fator(p);
+            n = mk(p, "Bin", op, 0, 0, 0, dois(n, r));
+        }
+        return n;
+    }
+
+    // Limite de fatia: aditiva seguida de comparacoes opcionais (como _parse_slice_bound).
+    vein limite(p: LuParser) -> stone {
+        forge n: stone = soma(p);
+        while (e_cmp_simples(tipo(p))) {
+            forge op: obsidian = valor_atual(p);
+            avanca(p);
+            forge r: stone = soma(p);
+            n = mk(p, "Bin", op, 0, 0, 0, dois(n, r));
+        }
+        return n;
+    }
+
+    // Depois de '[': indice ou fatia (como _parse_slice_or_index).
+    vein indice(p: LuParser, base: stone) -> stone {
+        if (tipo(p) == "DOT_DOT") {
+            avanca(p);
+            if (tipo(p) == "RBRACKET") {
+                avanca(p);
+                return mk(p, "Slice", "", 0, 0, 0, junta(dois(base, -1), um(-1)));
+            }
+            forge fim: stone = limite(p);
+            espera(p, "RBRACKET");
+            return mk(p, "Slice", "", 0, 0, 0, junta(dois(base, -1), um(fim)));
+        }
+        forge primeiro: stone = limite(p);
+        if (tipo(p) == "DOT_DOT") {
+            avanca(p);
+            if (tipo(p) == "RBRACKET") {
+                avanca(p);
+                return mk(p, "Slice", "", 0, 0, 0, junta(dois(base, primeiro), um(-1)));
+            }
+            forge fim2: stone = limite(p);
+            espera(p, "RBRACKET");
+            return mk(p, "Slice", "", 0, 0, 0, junta(dois(base, primeiro), um(fim2)));
+        }
+        espera(p, "RBRACKET");
+        return mk(p, "Index", "", 0, 0, 0, dois(base, primeiro));
+    }
+
+    // Sufixos: [..], .campo, .metodo(...), ?.campo, expr?, expr as Tipo.
+    vein posfixo(p: LuParser, node: stone) -> stone {
+        while (true) {
+            if (tipo(p) == "LBRACKET") {
+                avanca(p);
+                node = indice(p, node);
+            } else if (tipo(p) == "QUESTION" && tipo_em(p, 1) == "DOT") {
+                avanca(p);
+                avanca(p);
+                node = membro(p, node, 1);
+            } else if (tipo(p) == "DOT") {
+                avanca(p);
+                node = membro(p, node, 0);
+            } else {
+                break;
+            }
+        }
+        if (tipo(p) == "QUESTION") {
+            avanca(p);
+            node = mk(p, "Prop", "", 0, 0, 0, um(node));
+        }
+        if (tipo(p) == "AS") {
+            avanca(p);
+            forge tipo_alvo: obsidian = espera(p, "IDENT");
+            node = mk(p, "Cast", tipo_alvo, 0, 0, 0, um(node));
+        }
+        return node;
+    }
+
+    // Depois de '.' (ou '?.'): campo ou chamada de metodo; o receptor vira o primeiro argumento.
+    vein membro(p: LuParser, obj: stone, seguro: stone) -> stone {
+        forge nome: obsidian = espera(p, "IDENT");
+        if (tipo(p) != "LPAREN") {
+            return mk(p, "Member", nome, 0, 0, seguro, um(obj));
+        }
+        avanca(p);
+        forge pos: Array<stone> = [];
+        forge kw: Array<stone> = [];
+        ofs_array_push(pos, obj);
+        argumentos(p, pos, kw);
+        espera(p, "RPAREN");
+        forge m: stone = mk(p, "Member", nome, 0, 0, seguro, um(obj));
+        forge filhos: Array<stone> = [];
+        ofs_array_push(filhos, m);
+        filhos = junta(filhos, pos);
+        filhos = junta(filhos, kw);
+        return mk(p, "Call", "True", 0, 0, ofs_array_len(pos), filhos);
+    }
+
+    vein fator(p: LuParser) -> stone {
+        forge t: obsidian = tipo(p);
+        forge l: stone = p.tl[p.pos];
+        forge c: stone = p.tc[p.pos];
+        if (t == "PLUS" || t == "MINUS") {
+            forge op: obsidian = valor_atual(p);
+            avanca(p);
+            return mk(p, "Un", op, 0, 0, 0, um(fator(p)));
+        }
+        if (t == "NOT") {
+            avanca(p);
+            return mk(p, "Un", "not", 0, 0, 0, um(fator(p)));
+        }
+        if (t == "AMP") {
+            avanca(p);
+            return mk(p, "Addr", "", 0, 0, 0, um(fator(p)));
+        }
+        if (t == "TILDE") {
+            // fora de quote: a unario `~` (bitwise NOT); `~@` so vale dentro de quote
+            if (tipo_em(p, 1) == "AT") {
+                falha_em(p, l, c, "`~@` só é válido dentro de um bloco `quote:`.");
+            }
+            avanca(p);
+            return mk(p, "Un", "~", 0, 0, 0, um(fator(p)));
+        }
+        if (t == "STAR") {
+            avanca(p);
+            return posfixo(p, mk(p, "Deref", "", 0, 0, 0, um(fator(p))));
+        }
+        if (t == "TRUE" || t == "FALSE") {
+            forge bv: obsidian = "False";
+            if (t == "TRUE") { bv = "True"; }
+            avanca(p);
+            return posfixo(p, mk(p, "Bool", bv, 0, 0, 0, arr_n()));
+        }
+        if (t == "LBRACKET") {
+            avanca(p);
+            forge itens: Array<stone> = [];
+            if (tipo(p) != "RBRACKET") {
+                while (true) {
+                    ofs_array_push(itens, expressao(p));
+                    if (tipo(p) != "COMMA") { break; }
+                    avanca(p);
+                }
+            }
+            espera(p, "RBRACKET");
+            return mk(p, "Arr", "", 0, 0, 0, itens);
+        }
+        if (t == "NUMBER" || t == "FLOAT") {
+            forge num: obsidian = valor_atual(p);
+            avanca(p);
+            return posfixo(p, mk(p, "Num", num, 0, 0, 0, arr_n()));
+        }
+        if (t == "STRING") {
+            forge s: obsidian = valor_atual(p);
+            avanca(p);
+            return posfixo(p, mk(p, "Str", s, 0, 0, 0, arr_n()));
+        }
+        if (t == "IDENT") {
+            forge nome: obsidian = valor_atual(p);
+            avanca(p);
+            if (tipo(p) == "LPAREN") {
+                avanca(p);
+                forge pos: Array<stone> = [];
+                forge kw: Array<stone> = [];
+                argumentos(p, pos, kw);
+                espera(p, "RPAREN");
+                forge callee: stone = mk(p, "Var", nome, l, c, 0, arr_n());
+                forge filhos: Array<stone> = [];
+                ofs_array_push(filhos, callee);
+                filhos = junta(filhos, pos);
+                filhos = junta(filhos, kw);
+                return posfixo(p, mk(p, "Call", "False", 0, 0, ofs_array_len(pos), filhos));
+            }
+            return posfixo(p, mk(p, "Var", nome, l, c, 0, arr_n()));
+        }
+        if (t == "LPAREN") {
+            avanca(p);
+            forge n: stone = expressao(p);
+            if (tipo(p) == "COMMA") {
+                forge elems: Array<stone> = [];
+                ofs_array_push(elems, n);
+                while (tipo(p) == "COMMA") {
+                    avanca(p);
+                    if (tipo(p) == "RPAREN") { break; }
+                    ofs_array_push(elems, expressao(p));
+                }
+                espera(p, "RPAREN");
+                return posfixo(p, mk(p, "Tuple", "", 0, 0, 0, elems));
+            }
+            espera(p, "RPAREN");
+            return posfixo(p, n);
+        }
+        if (t == "NONE") {
+            avanca(p);
+            return posfixo(p, mk(p, "None", "", 0, 0, 0, arr_n()));
+        }
+        if (t == "NIL") {
+            avanca(p);
+            return posfixo(p, mk(p, "Nil", "", 0, 0, 0, arr_n()));
+        }
+        falha(p, "Token inesperado " + t);
+        return 0;
+    }
+
+    // Operador de atribuicao composta -> operador binario ("" se nao for uma delas).
+    vein op_composto(t: obsidian) -> obsidian {
+        if (t == "PLUS_ASSIGN") { return "+"; }
+        if (t == "MINUS_ASSIGN") { return "-"; }
+        if (t == "STAR_ASSIGN") { return "*"; }
+        if (t == "SLASH_ASSIGN") { return "/"; }
+        if (t == "AMP_ASSIGN") { return "&"; }
+        if (t == "PIPE_ASSIGN") { return "|"; }
+        if (t == "CARET_ASSIGN") { return "^"; }
+        return "";
+    }
+
+    // Uma instrucao: declaracao `nome := e`, atribuicao `alvo = e`, composta `alvo op= e`, ou expressao.
+    vein sentenca(p: LuParser) -> stone {
+        if (tipo(p) == "IDENT" && tipo_em(p, 1) == "COLON_ASSIGN") {
+            forge nome: obsidian = valor_atual(p);
+            avanca(p);
+            avanca(p);
+            return mk(p, "VarDecl", nome, 0, 0, 0, um(expressao(p)));
+        }
+        forge e: stone = expressao(p);
+        if (tipo(p) == "ASSIGN") {
+            avanca(p);
+            return mk(p, "Assign", "", 0, 0, 0, dois(e, expressao(p)));
+        }
+        forge op: obsidian = op_composto(tipo(p));
+        if (op != "") {
+            avanca(p);
+            return mk(p, "AugAssign", op, 0, 0, 0, dois(e, expressao(p)));
+        }
+        return e;
+    }
+
+    // ---------- saida: S-expressao canonica ----------
+    vein d(p: LuParser, id: stone) -> obsidian {
+        if (id < 0) { return "None"; }
+        forge k: obsidian = p.nk[id];
+        forge v: obsidian = p.nv[id];
+        forge n: stone = p.kn[id];
+        forge b: stone = p.ks[id];
+        if (k == "Num") { return "(Num " + v + ")"; }
+        if (k == "Bool") { return "(Bool " + v + ")"; }
+        if (k == "Str") { return "(Str \"" + v + "\")"; }
+        if (k == "None") { return "(None)"; }
+        if (k == "Nil") { return "(Nil)"; }
+        if (k == "Var") { return "(Var " + v + " " + p.nl[id] + " " + p.nc[id] + ")"; }
+        if (k == "Arr" || k == "Tuple") { return "(" + k + " " + lista(p, id, 0, n) + ")"; }
+        if (k == "Un") { return "(Un " + v + " " + d(p, p.kids[b]) + ")"; }
+        if (k == "Bin") { return "(Bin " + v + " " + d(p, p.kids[b]) + " " + d(p, p.kids[b + 1]) + ")"; }
+        if (k == "Chain") { return "(Chain [" + v + "] " + lista(p, id, 0, n) + ")"; }
+        if (k == "Addr" || k == "Deref" || k == "Prop") { return "(" + k + " " + d(p, p.kids[b]) + ")"; }
+        if (k == "Cast") { return "(Cast " + d(p, p.kids[b]) + " " + v + ")"; }
+        if (k == "Index") { return "(Index " + d(p, p.kids[b]) + " " + d(p, p.kids[b + 1]) + ")"; }
+        if (k == "Slice") {
+            return "(Slice " + d(p, p.kids[b]) + " " + d(p, p.kids[b + 1]) + " " + d(p, p.kids[b + 2]) + ")";
+        }
+        if (k == "Member") {
+            forge sg: obsidian = "False";
+            if (p.nf[id] == 1) { sg = "True"; }
+            return "(Member " + v + " " + sg + " " + d(p, p.kids[b]) + ")";
+        }
+        if (k == "Call") {
+            // kids: [callee, posicionais (nf), nomeados]
+            forge npos: stone = p.nf[id];
+            return "(Call " + v + " " + d(p, p.kids[b]) + " " + lista(p, id, 1, 1 + npos) + " " + lista(p, id, 1 + npos, n) + ")";
+        }
+        if (k == "Kw") { return "(kw " + v + " " + d(p, p.kids[b]) + ")"; }
+        if (k == "Assign") { return "(Assign " + d(p, p.kids[b]) + " " + d(p, p.kids[b + 1]) + ")"; }
+        if (k == "AugAssign") {
+            return "(AugAssign " + v + " " + d(p, p.kids[b]) + " " + d(p, p.kids[b + 1]) + ")";
+        }
+        if (k == "VarDecl") { return "(VarDecl " + v + " " + d(p, p.kids[b]) + ")"; }
+        return "(?" + k + ")";
+    }
+
+    // "[" + filhos de desde (incl.) ate ate (excl.) + "]"
+    vein lista(p: LuParser, id: stone, desde: stone, ate: stone) -> obsidian {
+        forge s: obsidian = "[";
+        forge j: stone = desde;
+        while (j < ate) {
+            if (j > desde) { s = s + " "; }
+            s = s + d(p, p.kids[p.ks[id] + j]);
+            j = j + 1;
+        }
+        return s + "]";
+    }
+
+    // Ponto de entrada: texto-fonte -> uma linha por instrucao (ou uma linha ERRO).
+    vein analisa(src: obsidian) -> Array<obsidian> {
+        forge saida: Array<obsidian> = [];
+        forge linhas: Array<obsidian> = lumina_lex.lex(src);
+        forge n: stone = ofs_array_len(linhas);
+        if (n > 0 && ofs_str_len(linhas[n - 1]) >= 5 && ofs_str_substr(linhas[n - 1], 0, 5) == "ERRO\t") {
+            ofs_array_push(saida, linhas[n - 1]);
+            return saida;
+        }
+        forge p: LuParser = monta(linhas);
+        tremor {
+            while (tipo(p) != "EOF") {
+                if (tipo(p) == "NEWLINE") {
+                    avanca(p);
+                    continue;
+                }
+                forge no: stone = sentenca(p);
+                if (tipo(p) == "NEWLINE") {
+                    avanca(p);
+                } else if (tipo(p) != "EOF") {
+                    falha(p, "Esperado fim de linha, mas encontrei " + tipo(p));
+                }
+                ofs_array_push(saida, d(p, no));
+            }
+        } catch (e: rune) {
+            ofs_array_push(saida, "ERRO\t" + p.eh_msg + "\t" + p.eh_l + "\t" + p.eh_c);
+        }
+        return saida;
+    }
+}

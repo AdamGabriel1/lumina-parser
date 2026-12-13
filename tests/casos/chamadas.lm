@@ -1,0 +1,22 @@
+f()
+f(1, 2)
+f(a: 1, b: 2)
+f(1, b: 2)
+f(g(x) |> h)
+x |> f |> g
+x.metodo()
+x.metodo(1, k: 2)
+x.a.b(3)
+x?.campo
+x?.campo.outro
+x?.metodo(1)
+y?
+z as int
+z as int + 1
+&x
+*p
+*p.campo
+(a + b) * c
+f(x)?.y as i64
+obj.f(a)[0]
+q(1)[2..3]

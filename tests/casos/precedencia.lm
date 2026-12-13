@@ -1,0 +1,23 @@
+a + b * c - d / e % f
+a * b + c
+-a * b
+- -a
++a
+not a == b
+not not a
+a and b or c
+a && b || c
+a | b ^ c & d
+a & b | c
+a << 2 + 1
+a >> b << c
+1..n + 1
+a == b
+a < b < c
+a <= b != c >= d > e
+x in xs
+a < b in c
+a and b == c
+-x.y
+a << b & c
+a ^ b | c

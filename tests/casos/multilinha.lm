@@ -1,0 +1,16 @@
+# comentario no inicio
+
+x = (1 +
+     2 * # no meio
+     3)
+
+y = [
+    1,
+    2 # depois do item
+]
+
+z = f(a: 1,
+      b: 2)
+
+w = (a
+     /* bloco */ + b)

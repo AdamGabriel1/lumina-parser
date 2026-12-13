@@ -1,0 +1,23 @@
+0
+42
+0x1F
+0XAB
+0b1011
+0o17
+3.14
+1e10
+2.5E-3
+"texto"
+"com \"aspas\" e \\ barra\n"
+"tab\tcr\r"
+true
+false
+none
+nil
+(1,)
+(1, 2, 3)
+(a)
+[]
+[1, 2, 3]
+[[1], [2, 3], []]
+(x + 1)
